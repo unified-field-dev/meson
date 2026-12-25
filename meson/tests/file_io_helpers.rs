@@ -164,6 +164,7 @@ async fn get_file_bytes_without_install_sad() {
         FileFileStatus::Available,
         owner_rid(),
         chrono::Utc::now(),
+        None,
     )
     .expect("new");
     let created = E2eMesonFile::create(row, &system, valence::use_!(r"**Test:** Fixture **E2e Meson File** save for `tests` so the suite can arrange and assert persistence behavior. CI and developers running the suite only.")).await.expect("create");
@@ -211,6 +212,7 @@ async fn get_file_bytes_missing_blob_sad() {
         FileFileStatus::Available,
         owner_rid(),
         chrono::Utc::now(),
+        None,
     )
     .expect("new");
     let created = E2eMesonFile::create(row, &system, valence::use_!(r"**Test:** Fixture **E2e Meson File** save for `tests` so the suite can arrange and assert persistence behavior. CI and developers running the suite only.")).await.expect("create");

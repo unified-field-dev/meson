@@ -120,7 +120,14 @@ async fn build_file(
         status,
         meta.uploaded_by,
         uploaded_at,
+        None,
     )?)
+}
+
+/// The scan worker stamps `scanned_at` when it commits a verdict.
+fn assert_scanned_after_upload(row: &E2eMesonFile) {
+    let scanned_at = row.scanned_at().expect("scanned_at set by the scan worker");
+    assert!(scanned_at >= row.uploaded_at(), "scanned before upload");
 }
 
 fn reset_scan_env() {
@@ -140,6 +147,7 @@ async fn create_with_bytes_enqueues_scan_and_promotes_happy() {
         .await
         .expect("create");
     assert_eq!(created.file_status(), &FileFileStatus::PendingVirusScan);
+    assert_eq!(created.scanned_at(), None);
     let id = bare(&created);
     let key = created.storage_path().clone();
     assert_eq!(
@@ -151,6 +159,7 @@ async fn create_with_bytes_enqueues_scan_and_promotes_happy() {
 
     let row = reload(&h.system, &id).await;
     assert_eq!(row.file_status(), &FileFileStatus::Available);
+    assert_scanned_after_upload(&row);
     assert_eq!(
         installed_blob_store().unwrap().get(&key).await.unwrap(),
         b"clean-bytes"
@@ -202,11 +211,13 @@ async fn create_with_bytes_infected_quarantines_sad() {
         .expect("create");
     let id = bare(&created);
     let key = created.storage_path().clone();
+    assert_eq!(created.scanned_at(), None);
 
     assert_eq!(drain(&h.worker).await, 1);
 
     let row = reload(&h.system, &id).await;
     assert_eq!(row.file_status(), &FileFileStatus::Quarantined);
+    assert_scanned_after_upload(&row);
     assert!(matches!(
         installed_blob_store().unwrap().get(&key).await,
         Err(FileStoreError::NotFound)
@@ -274,7 +285,90 @@ async fn scan_off_create_does_not_enqueue() {
         .await
         .expect("create");
     assert_eq!(created.file_status(), &FileFileStatus::Available);
+    assert_eq!(created.scanned_at(), None);
     assert_eq!(h.boson.count_jobs(None).await.unwrap(), 0);
     assert!(!h.worker.try_run_next().await);
+    reset_scan_env();
+}
+
+fn count_files(root: &std::path::Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return 0;
+    };
+    entries
+        .map(|e| {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                count_files(&path)
+            } else {
+                1
+            }
+        })
+        .sum()
+}
+
+/// Reinstall both stores on known roots so a test can look inside them.
+fn watch_stores() -> (std::path::PathBuf, std::path::PathBuf) {
+    let (avail, quarantine) = (temp_root("wa"), temp_root("wq"));
+    clear_blob_stores_for_test();
+    install_blob_store(Arc::new(LocalDiskBlobStore::new(avail.clone()))).unwrap();
+    install_quarantine_store(Arc::new(LocalDiskBlobStore::new(quarantine.clone()))).unwrap();
+    (avail, quarantine)
+}
+
+#[tokio::test]
+async fn create_with_put_refused_create_removes_blob_sad() {
+    let _lock = blob_install_lock().await;
+    let h = harness(Arc::new(AlwaysCleanScanner)).await;
+    let (avail, quarantine) = watch_stores();
+
+    // File create is SYSTEM_ONLY, so a session actor is refused.
+    let viewer = support::as_user(&h.system, "viewer");
+    let err = create_with_put(&viewer, meta("d.txt"), b"nope", build_file)
+        .await
+        .map(|_: E2eMesonFile| ())
+        .expect_err("create refused");
+    assert!(matches!(err, FileUploadError::Valence(_)), "{err:?}");
+
+    assert_eq!(count_files(&quarantine), 0);
+    assert_eq!(count_files(&avail), 0);
+    assert_eq!(drain(&h.worker).await, 0);
+    reset_scan_env();
+}
+
+#[tokio::test]
+async fn create_with_bytes_refused_create_removes_blob_sad() {
+    let _lock = blob_install_lock().await;
+    let h = harness(Arc::new(AlwaysCleanScanner)).await;
+    let (avail, quarantine) = watch_stores();
+
+    let viewer = support::as_user(&h.system, "viewer");
+    let err = E2eMesonFile::create_with_bytes(&viewer, meta("e.txt"), b"nope")
+        .await
+        .map(|_| ())
+        .expect_err("create refused");
+    assert!(matches!(err, FileUploadError::Valence(_)), "{err:?}");
+
+    assert_eq!(count_files(&quarantine), 0);
+    assert_eq!(count_files(&avail), 0);
+    reset_scan_env();
+}
+
+#[tokio::test]
+async fn create_with_put_failed_build_removes_blob_sad() {
+    let _lock = blob_install_lock().await;
+    let h = harness(Arc::new(AlwaysCleanScanner)).await;
+    let (avail, quarantine) = watch_stores();
+
+    let err = create_with_put(&h.system, meta("f.txt"), b"nope", |_, _, _, _, _| async {
+        Err::<E2eMesonFile, _>(FileUploadError::InvalidExtension)
+    })
+    .await
+    .map(|_| ())
+    .expect_err("build failed");
+    assert!(matches!(err, FileUploadError::InvalidExtension), "{err:?}");
+
+    assert_eq!(count_files(&quarantine), 0);
+    assert_eq!(count_files(&avail), 0);
     reset_scan_env();
 }

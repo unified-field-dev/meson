@@ -114,6 +114,7 @@ pub async fn seed_file(
         FileFileStatus::Available,
         uploader,
         Utc::now(),
+        None,
     )
     .expect("E2eMesonFile::new");
     E2eMesonFile::upsert(id, row, valence, valence::use_!(r"**Test:** Fixture **E2e Meson File** save for `support` so the suite can arrange and assert persistence behavior. CI and developers running the suite only."))
@@ -142,6 +143,7 @@ pub async fn seed_profile_photo(
         FileFileStatus::Available,
         uploader,
         Utc::now(),
+        None,
     )
     .expect("E2eMesonProfilePhoto::new");
     E2eMesonProfilePhoto::upsert(id, row, valence, valence::use_!(r"**Test:** Fixture **E2e Meson Profile Photo** save for `support` so the suite can arrange and assert persistence behavior. CI and developers running the suite only."))
@@ -227,6 +229,7 @@ pub async fn seed_owned_file(
         status,
         uploader,
         Utc::now(),
+        None,
     )
     .expect("E2eMesonOwnedFile::new");
     meson::E2eMesonOwnedFile::upsert(id, row, valence, valence::use_!(r"**Test:** Fixture **E2e Meson Owned File** save for `support` so the suite can arrange delete, lookup and zip cases."))

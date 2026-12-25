@@ -24,7 +24,8 @@ pub struct MesonImageSrc {
         topic = "meson.file.updated",
         ws = "/ws/meson-files",
         strategy = "refetch",
-        auth = "user"
+        auth = "user",
+        key = "self"
     )
 )]
 #[server(MesonFileLiveSync)]

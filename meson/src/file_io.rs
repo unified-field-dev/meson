@@ -107,6 +107,34 @@ pub async fn put_new_object(
     })
 }
 
+/// Delete a blob that [`put_new_object`] stored for a row that was never created.
+///
+/// Uses the store the put chose. A failure is logged and never replaces the
+/// error the caller is about to return.
+async fn discard_orphan_blob(storage_path: &str, operation: &str) {
+    let store = if virus_scan_enabled() {
+        installed_quarantine_store().map_err(FileUploadError::from_install)
+    } else {
+        installed_blob_store().map_err(FileUploadError::from_install)
+    };
+    let result = match store {
+        Ok(store) => store
+            .delete(storage_path)
+            .await
+            .map_err(FileUploadError::from),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = result {
+        tracing::warn!(
+            target: "meson.file_upload",
+            operation,
+            outcome = "orphan_blob_left",
+            error = %e,
+            "row was not created and its blob could not be removed"
+        );
+    }
+}
+
 fn initial_file_status() -> FileFileStatus {
     if virus_scan_enabled() {
         FileFileStatus::PendingVirusScan
@@ -220,8 +248,9 @@ pub trait FileUpload: Sized + Model + Send {
     /// # Errors
     ///
     /// Returns install / extension / store errors before create. When put
-    /// succeeds and Valence create fails, the blob may remain (orphan); the
-    /// error is [`FileUploadError::Valence`].
+    /// succeeds and the row can't be built or Valence create fails, the blob is
+    /// deleted again and the error is returned (for a refused create,
+    /// [`FileUploadError::Valence`]).
     async fn create_with_bytes(
         valence: &Valence,
         meta: FileCreateMeta,
@@ -235,7 +264,20 @@ pub trait FileUpload: Sized + Model + Send {
         let status = initial_file_status();
         let pending = matches!(status, FileFileStatus::PendingVirusScan);
         let status_label = status.as_str();
-        let row = Self::from_stored_file(meta, put.storage_path, size_bytes, status, Utc::now())?;
+        let storage_path = put.storage_path;
+        let row = match Self::from_stored_file(
+            meta,
+            storage_path.clone(),
+            size_bytes,
+            status,
+            Utc::now(),
+        ) {
+            Ok(row) => row,
+            Err(err) => {
+                discard_orphan_blob(&storage_path, "create_with_bytes").await;
+                return Err(err);
+            }
+        };
         match Self::create(row, valence, valence::use_!(r"In **Meson file storage**, we **save this data** so the product can continue this workflow with durable state. People and services allowed for **Meson file storage** rely on this record for that step—not as a dump of every personal field.")).await {
             Ok(created) => {
                 tracing::info!(
@@ -262,8 +304,9 @@ pub trait FileUpload: Sized + Model + Send {
                     operation = "create_with_bytes",
                     outcome = "create_failed_after_put",
                     size_bytes,
-                    "Valence create failed after blob put; blob may remain"
+                    "Valence create failed after blob put; removing the blob"
                 );
+                discard_orphan_blob(&storage_path, "create_with_bytes").await;
                 Err(FileUploadError::Valence(err))
             }
         }
@@ -311,7 +354,14 @@ where
     let status = initial_file_status();
     let pending = matches!(status, FileFileStatus::PendingVirusScan);
     let status_label = status.as_str();
-    let row = build(meta, put.storage_path, size_bytes, status, Utc::now()).await?;
+    let storage_path = put.storage_path;
+    let row = match build(meta, storage_path.clone(), size_bytes, status, Utc::now()).await {
+        Ok(row) => row,
+        Err(err) => {
+            discard_orphan_blob(&storage_path, "create_with_put").await;
+            return Err(err);
+        }
+    };
     match M::create(row, valence, valence::use_!(r"When **Meson file storage** needs to persist work, we **save M** so the next step in that feature can continue with the latest values. People and services allowed for **Meson file storage** use this data for that workflow—not as a general export of unrelated personal fields.")).await {
         Ok(created) => {
             tracing::info!(
@@ -334,8 +384,9 @@ where
                 operation = "create_with_put",
                 outcome = "create_failed_after_put",
                 size_bytes,
-                "Valence create failed after blob put; blob may remain"
+                "Valence create failed after blob put; removing the blob"
             );
+            discard_orphan_blob(&storage_path, "create_with_put").await;
             Err(FileUploadError::Valence(err))
         }
     }
@@ -359,6 +410,7 @@ impl FileUpload for crate::generated::E2eMesonFile {
             file_status,
             meta.uploaded_by,
             uploaded_at,
+            None,
         )
         .map_err(FileUploadError::Valence)
     }
@@ -384,6 +436,7 @@ impl FileUpload for crate::generated::E2eMesonProfilePhoto {
             file_status,
             meta.uploaded_by,
             uploaded_at,
+            None,
         )
         .map_err(FileUploadError::Valence)
     }
@@ -407,6 +460,7 @@ impl FileUpload for crate::generated::ReceiptScan {
             file_status,
             meta.uploaded_by,
             uploaded_at,
+            None,
         )
         .map_err(FileUploadError::Valence)
     }

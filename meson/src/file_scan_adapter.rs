@@ -50,7 +50,8 @@ pub trait FileScanAdapter: Send + Sync {
         file_id: &str,
     ) -> Result<FileScanSnapshot, FileScanAdapterError>;
 
-    /// Persist `Available` + optional new `storage_path` after promote.
+    /// Persist `Available` + optional new `storage_path` after promote, and set
+    /// `scanned_at` to now.
     async fn commit_available(
         &self,
         valence: &Valence,
@@ -58,7 +59,8 @@ pub trait FileScanAdapter: Send + Sync {
         storage_path: String,
     ) -> Result<(), FileScanAdapterError>;
 
-    /// Persist `Quarantined` (bytes remain in quarantine store).
+    /// Persist `Quarantined` (bytes remain in quarantine store), and set
+    /// `scanned_at` to now.
     async fn commit_quarantined(
         &self,
         valence: &Valence,
@@ -200,7 +202,7 @@ impl<M> Default for ModelFileScanAdapter<M> {
 
 /// Trait alias for models that support scan status commits via Mutable.
 pub trait FileScanModel: Model + FileFields + Clone + Send + Sync + 'static {
-    /// Mutable commit Available + storage_path.
+    /// Mutable commit Available + storage_path + scanned_at.
     fn commit_available_status<'a>(
         model: Self,
         valence: &'a Valence,
@@ -209,7 +211,7 @@ pub trait FileScanModel: Model + FileFields + Clone + Send + Sync + 'static {
         Box<dyn std::future::Future<Output = Result<(), FileScanAdapterError>> + Send + 'a>,
     >;
 
-    /// Mutable commit Quarantined.
+    /// Mutable commit Quarantined + scanned_at.
     fn commit_quarantined_status<'a>(
         model: Self,
         valence: &'a Valence,
@@ -235,6 +237,8 @@ macro_rules! impl_file_scan_model {
                         .map_err(FileScanAdapterError::Valence)?
                         .set_file_status(FileFileStatus::Available)
                         .map_err(FileScanAdapterError::Valence)?
+                        .set_scanned_at(chrono::Utc::now())
+                        .map_err(FileScanAdapterError::Valence)?
                         .commit()
                         .await
                         .map_err(FileScanAdapterError::Valence)?;
@@ -252,6 +256,8 @@ macro_rules! impl_file_scan_model {
                     model
                         .get_mutable(valence, valence::use_!(r"In **Meson file storage**, we **update this data** so later steps see the latest values for this workflow. Callers allowed for **Meson file storage** use the updated data; this is not a public export of unrelated fields."))
                         .set_file_status(FileFileStatus::Quarantined)
+                        .map_err(FileScanAdapterError::Valence)?
+                        .set_scanned_at(chrono::Utc::now())
                         .map_err(FileScanAdapterError::Valence)?
                         .commit()
                         .await

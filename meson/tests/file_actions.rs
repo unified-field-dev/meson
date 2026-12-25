@@ -468,3 +468,21 @@ async fn meson_file_trait_fields_are_indexed_on_every_table() {
         }
     }
 }
+
+/// `scanned_at` comes from the File trait on every File table and is nullable:
+/// rows start without it and the scan worker fills it in.
+#[tokio::test]
+async fn meson_file_trait_scanned_at_is_optional_on_every_table() {
+    let _system = setup_valence().await;
+    for table in ["e2e_meson_file", "e2e_meson_profile_photo", OWNED] {
+        let schema = valence::SchemaRegistry::global()
+            .get_full_schema(table)
+            .unwrap_or_else(|| panic!("{table} is registered"));
+        let f = schema
+            .fields
+            .iter()
+            .find(|f| f.name == "scanned_at")
+            .unwrap_or_else(|| panic!("{table}.scanned_at missing"));
+        assert!(f.nullable, "{table}.scanned_at should be nullable");
+    }
+}
